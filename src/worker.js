@@ -3,11 +3,11 @@ import fs from 'fs';
 import NativeModule from 'module';
 
 import querystring from 'querystring';
+import util from 'util';
 
 import loaderRunner from 'loader-runner';
 import asyncQueue from 'neo-async/queue';
 import parseJson from 'json-parse-better-errors';
-import { validate } from 'schema-utils';
 
 import readBuffer from './readBuffer';
 import { replacer, reviver } from './serializer';
@@ -210,12 +210,13 @@ const queue = asyncQueue(({ id, data }, taskCallback) => {
             }
           },
           // Not an arrow function because it uses this
-          getOptions(schema, check) {
+          getOptions(schema, configurationOrCheck, precompiledCheck) {
             // loaders, loaderIndex will be defined by runLoaders
             const loader = this.loaders[this.loaderIndex];
 
             // Verbatim copy from
-            // https://github.com/webpack/webpack/blob/v5.31.2/lib/NormalModule.js#L471-L508
+            // https://github.com/webpack/webpack/blob/v5.113.0/lib/module/NormalModule.js
+            // and lib/util/validateSchema.js
             // except eslint/prettier differences
             // -- unfortunate result of getOptions being synchronous functions.
 
@@ -240,21 +241,54 @@ const queue = asyncQueue(({ id, data }, taskCallback) => {
               options = {};
             }
 
-            // A precompiled check that passes skips the schema, as webpack's own
-            // `getOptions` does; one that fails still gets the full validation
-            // and its error messages.
-            if (schema && !(typeof check === 'function' && check(options))) {
-              let name = 'Loader';
-              let baseDataPath = 'options';
-              let match;
-              // eslint-disable-next-line no-cond-assign
-              if (schema.title && (match = /^(.+) (.+)$/.exec(schema.title))) {
-                [, name, baseDataPath] = match;
+            if (schema) {
+              // A configuration is an object and a check a function, so the
+              // check can come last or in the configuration's place
+              const check =
+                typeof configurationOrCheck === 'function'
+                  ? configurationOrCheck
+                  : precompiledCheck;
+              const configuration =
+                typeof configurationOrCheck === 'function'
+                  ? // eslint-disable-next-line no-undefined
+                    undefined
+                  : configurationOrCheck;
+
+              // A precompiled check that passes skips the schema, so valid
+              // options never load `schema-utils` or compile it
+              if (check && check(options)) {
+                return options;
               }
-              validate(schema, options, {
-                name,
-                baseDataPath,
-              });
+
+              const resolvedSchema =
+                typeof schema === 'function' ? schema() : schema;
+              let title;
+              let match;
+              if (
+                typeof resolvedSchema.title === 'string' &&
+                // eslint-disable-next-line no-cond-assign
+                (match = /^(.+) (.+)$/.exec(resolvedSchema.title))
+              ) {
+                title = { name: match[1], baseDataPath: match[2] };
+              }
+              const resolvedConfiguration = {
+                ...(title || { name: 'Loader', baseDataPath: 'options' }),
+                ...configuration,
+              };
+
+              // eslint-disable-next-line global-require
+              const { validate } = require('schema-utils');
+
+              validate(resolvedSchema, options, resolvedConfiguration);
+
+              // The schema accepts what the check rejected, so the check is stale
+              if (check) {
+                util.deprecate(
+                  () => {},
+                  `${resolvedConfiguration.name} pre-compiled schema reports error while real schema is happy. This has performance drawbacks.`,
+                  'DEP_WEBPACK_PRE_COMPILED_SCHEMA_INVALID',
+                )();
+              }
             }
 
             return options;
