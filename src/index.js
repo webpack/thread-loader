@@ -1,6 +1,18 @@
+import { deprecate } from 'util';
+
 import { getPool } from './workerPools';
 
+const warnDeprecated = deprecate(
+  () => {},
+  'thread-loader is deprecated. webpack 5.114.0 and later run loaders on worker threads: ' +
+    "remove 'thread-loader' from `use`, set `experiments.threads: true` and add `threads: true` to the rule. " +
+    'Migration guide: https://github.com/webpack/thread-loader#migrating-to-built-in-loader-threads',
+  'DEP_THREAD_LOADER',
+);
+
 function pitch() {
+  warnDeprecated();
+
   const options = this.getOptions();
   const workerPool = getPool(options);
 
